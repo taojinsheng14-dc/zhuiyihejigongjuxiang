@@ -7,6 +7,17 @@ import tkinter as tk
 from tkinter import ttk
 
 
+def observation_is_fresh(stamp, now=None):
+    if not stamp:
+        return False
+    try:
+        value = datetime.fromisoformat(stamp)
+        age = ((now or datetime.now(value.tzinfo)) - value).total_seconds()
+        return 0 <= age <= 3
+    except (ValueError, TypeError):
+        return False
+
+
 def load_observation(directory):
     paths = [directory / 'pangu-active-object-samples.json',
              directory / 'pangu-new-zone-actors.json']
@@ -61,11 +72,11 @@ class InfoBox:
         root.geometry('1000x650')
         self.status = tk.StringVar(value='等待读取')
         ttk.Label(root, textvariable=self.status, wraplength=960).pack(fill='x', padx=10, pady=10)
-        ttk.Label(root, text='血量/蓝量为候选字段；死亡、在线和场景归属未验证。此窗口不控制游戏、不自动重登。').pack(fill='x', padx=10)
+        ttk.Label(root, text='实验数据浏览器，尚未接入实时采集。当前血量、死亡、在线状态均未知；不控制游戏。').pack(fill='x', padx=10)
         book = ttk.Notebook(root)
         book.pack(fill='both', expand=True, padx=10, pady=10)
         self.tables = []
-        for label, columns in [('对象采样（含残留候选）', ('名称', '类型', '坐标', '血量候选', '蓝量候选')),
+        for label, columns in [('新鲜对象候选（非当前场景确认）', ('名称', '类型', '坐标', '当前血量', '当前蓝量')),
                                ('本服怪物记录（候选）', ('名称', '类型', '首次观察', '最后观察', '证据'))]:
             frame = ttk.Frame(book)
             book.add(frame, text=label)
@@ -87,13 +98,13 @@ class InfoBox:
                 table.delete(*table.get_children())
             if meta:
                 stamp = meta['stamp']
-                age = (datetime.now() - datetime.fromisoformat(stamp)).total_seconds() if stamp else None
-                fresh = age is not None and 0 <= age <= 3
+                fresh = observation_is_fresh(stamp)
                 self.status.set(f"本服：{self.server} | PID：{meta['pid']} | 采样：{stamp} | "
                                 + ('新鲜对象采样，仍需验证场景归属' if fresh else '采样已过期，不代表实时状态')
                                 + ' | 角色/死亡/在线：未完成权威字段验证')
-                for a in actors:
-                    self.tables[0].insert('', 'end', values=(a['name'], a['cls'], str(a['xy']), a['hp'], a['mp']))
+                if fresh:
+                    for a in actors:
+                        self.tables[0].insert('', 'end', values=(a['name'], a['cls'], str(a['xy']), '未知', '未知'))
                 merged = merge_catalog(self.catalog, actors, stamp, self.server)
                 if merged != self.catalog:
                     self.catalog_path.parent.mkdir(parents=True, exist_ok=True)
