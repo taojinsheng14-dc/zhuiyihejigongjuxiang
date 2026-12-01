@@ -42,6 +42,8 @@ def load_observation(directory):
                                xy=a.get('xy', a.get('position', [])),
                                hp=a.get('hp', a.get('hp_candidate')),
                                mp=a.get('mp', a.get('mp_candidate'))))
+    if samples and not any(a['cls'] == 'THumActor' for a in normalized):
+        return None, [], '采集仍在运行，但未读到角色对象。等待重新定位，附近怪物未知。'
     return dict(pid=data.get('pid'), path=data.get('path'), stamp=stamp), normalized, ''
 
 
