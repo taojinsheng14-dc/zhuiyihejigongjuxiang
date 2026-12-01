@@ -11,6 +11,8 @@ class PanguCycleTests(unittest.TestCase):
         self.o = Observation(0, 'local-binding', 'playing', 'town', True)
 
     def step(self, t, **kw):
+        if 'menu_cost' in kw and 'menu_currency' not in kw:
+            kw['menu_currency'] = '元宝'
         self.o = replace(self.o, sampled_at=t, **kw)
         return self.c.step(self.o, t)
 
@@ -105,6 +107,22 @@ class PanguCycleTests(unittest.TestCase):
         self.step(4, return_stone_verified=True)
         self.assertEqual(self.step(100).kind, 'wait')
         self.assertEqual(self.c.empty_since, 100)
+
+    def test_paid_entry_requires_remaining_explicit_authorization(self):
+        self.c.entrances[0] = Entrance('英雄之路', 'map-a', '进入英雄之路', 400,
+                                        entry_limit=1)
+        self.step(0)
+        a = self.step(1, panel='npc', npc='英雄之路', menu_label='进入英雄之路', menu_cost=400)
+        self.assertEqual(a.kind, 'enter')
+        self.assertEqual(self.c.entry_attempts[0], 1)
+        self.c.phase = Phase.MENU
+        self.assertEqual(self.step(2).kind, 'stop')
+
+    def test_currency_mismatch_rejected_even_when_amount_matches(self):
+        self.step(0)
+        self.assertEqual(self.step(1, panel='npc', npc='英雄之路',
+                                   menu_label='进入英雄之路', menu_cost=0,
+                                   menu_currency='金币').kind, 'stop')
 
 
 if __name__ == '__main__':

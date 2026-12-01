@@ -21,6 +21,9 @@ class Entrance:
     entry_label: str
     # None means the menu/price has not been verified. Zero explicitly means free.
     approved_cost: int | None = None
+    approved_currency: str = '元宝'
+    # Paid entrances default to zero authorization. None explicitly means unlimited.
+    entry_limit: int | None = 0
 
 
 @dataclass(frozen=True)
@@ -35,6 +38,7 @@ class Observation:
     npc: str = ''
     menu_label: str = ''
     menu_cost: int | None = None
+    menu_currency: str = ''
     hunt_enabled: bool | None = None
     experience: int | None = None
     monster_count: int | None = None
@@ -68,11 +72,13 @@ class Cycle:
             raise ValueError('NPC入口必须唯一')
         if any(not e.npc or not e.map_id or not e.entry_label or
                (e.approved_cost is not None and e.approved_cost < 0)
+               or not e.approved_currency or (e.entry_limit is not None and e.entry_limit < 0)
                for e in entrances):
             raise ValueError('入口缺少地图/完整菜单文字或费用无效')
         self.binding, self.entrances = binding, entrances
         self.empty_seconds, self.timeout = empty_seconds, timeout
         self.phase, self.index = Phase.TOWN, 0
+        self.entry_attempts = [0] * len(entrances)
         self.deadline = None
         self.last_sample = None
         self.last_xp = None
@@ -130,8 +136,12 @@ class Cycle:
                 return Action('wait', reason='等待NPC菜单；不重复点击')
             if (o.panel != 'npc' or o.npc != e.npc or
                     o.menu_label != e.entry_label or e.approved_cost is None or
-                    o.menu_cost != e.approved_cost):
+                    o.menu_cost != e.approved_cost or o.menu_currency != e.approved_currency):
                 return self.stop('菜单身份、完整入口或已授权费用未核实')
+            if (e.approved_cost > 0 and e.entry_limit is not None and
+                    self.entry_attempts[self.index] >= e.entry_limit):
+                return self.stop('付费入口单次授权已用完或未授权')
+            self.entry_attempts[self.index] += 1
             self.transition(Phase.ENTERING, now)
             return Action('enter', e.entry_label)
         if self.phase == Phase.ENTERING:
