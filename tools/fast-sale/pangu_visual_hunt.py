@@ -103,16 +103,43 @@ class Runner:
             self.check()
             time.sleep(min(.05, max(0, until - time.monotonic())))
 
+    def grab_foreground_client(self):
+        if U.GetForegroundWindow() != self.game:
+            return None
+        origin, rect = w.POINT(), w.RECT()
+        if (not U.ClientToScreen(self.game, c.byref(origin))
+                or not U.GetClientRect(self.game, c.byref(rect))
+                or (rect.right, rect.bottom) != (1024, 768)):
+            return None
+        corners = ((0, 0), (1023, 0), (0, 767), (1023, 767), (512, 384))
+        if any(U.GetAncestor(U.WindowFromPoint(w.POINT(origin.x+x, origin.y+y)), 2) != self.game
+               for x, y in corners):
+            return None
+        frame = ImageGrab.grab(bbox=(origin.x, origin.y, origin.x+1024, origin.y+768),
+                               all_screens=True).convert('RGB')
+        if U.GetForegroundWindow() == self.game and np.asarray(frame).std() > 15:
+            return frame
+        return None
+
     def capture_frame(self):
         try:
             frame = ImageGrab.grab(window=self.game).convert('RGB')
         except OSError as error:
-            return None, f'接口报错：{error}'
+            return self.desktop_capture_or_error(f'接口报错：{error}')
         if frame.size != (1024, 768):
             return None, f'画面尺寸 {frame.width}×{frame.height}'
         if np.asarray(frame).std() <= 15:
-            return None, '黑图或近纯色画面'
+            return self.desktop_capture_or_error('黑图或近纯色画面')
         return frame, ''
+
+    def desktop_capture_or_error(self, reason):
+        try:
+            frame = self.grab_foreground_client()
+        except OSError:
+            frame = None
+        if frame is not None:
+            return frame, ''
+        return None, reason
 
     def frame(self, *, until_dialog=False):
         failures = Counter()
