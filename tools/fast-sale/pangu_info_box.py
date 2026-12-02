@@ -92,6 +92,7 @@ class InfoBox:
         self.visual_cancel = None
         ttk.Button(controls, text='回城下图一次', command=lambda: self.start_visual(False)).pack(side='left')
         ttk.Button(controls, text='启动换图循环', command=lambda: self.start_visual(True)).pack(side='left')
+        ttk.Button(controls, text='从土城接续循环', command=lambda: self.start_visual(True, resume_town=True)).pack(side='left')
         ttk.Button(controls, text='停止换图', command=self.stop_visual).pack(side='left')
         ttk.Label(controls, text='跑动/停步秒数').pack(side='left', padx=(10, 3))
         ttk.Entry(controls, textvariable=self.traverse, width=5).pack(side='left')
@@ -115,7 +116,7 @@ class InfoBox:
             self.tables.append(table)
         self.refresh()
 
-    def start_visual(self, repeat):
+    def start_visual(self, repeat, *, resume_town=False):
         try:
             traverse = float(self.traverse.get()) if repeat else 0
             idle = float(self.idle.get())
@@ -127,9 +128,14 @@ class InfoBox:
             self.directory.mkdir(parents=True, exist_ok=True)
             cancel = self.directory.resolve() / f'pangu-visual-{uuid4().hex}.stop'
             worker = Path(__file__).with_name('pangu_visual_hunt.py')
+            user32 = ctypes.windll.user32
+            user32.GetAncestor.argtypes = (ctypes.c_void_p, ctypes.c_uint)
+            user32.GetAncestor.restype = ctypes.c_void_p
+            toolbox = user32.GetAncestor(self.root.winfo_id(), 2)
             args = subprocess.list2cmdline([str(worker), '--data', str(self.directory.resolve()),
                                            '--traverse', str(traverse), '--idle', str(idle),
-                                           '--cancel', str(cancel)])
+                                           '--cancel', str(cancel), '--toolbox', str(toolbox or 0)]
+                                          + (['--resume-town'] if resume_town else []))
             shell = ctypes.windll.shell32
             shell.ShellExecuteW.restype = ctypes.c_ssize_t
             result = shell.ShellExecuteW(None, 'runas', sys.executable, args, None, 0)

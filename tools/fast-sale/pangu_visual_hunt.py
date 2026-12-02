@@ -54,10 +54,11 @@ def windows(parent=None):
 
 
 class Runner:
-    def __init__(self, data, character, cancel):
+    def __init__(self, data, character, cancel, toolbox=0):
         self.data = data
         self.status = data / 'pangu-visual-status.json'
         self.cancel = cancel
+        self.toolbox = toolbox
         self.character = character
         matches = [h for h in windows() if U.IsWindowVisible(h)
                    and '盘古' in title(h) and title(h).strip().endswith(' - ' + character)]
@@ -101,17 +102,41 @@ class Runner:
             self.check()
             time.sleep(min(.05, max(0, until - time.monotonic())))
 
+    def capture_frame(self):
+        try:
+            frame = ImageGrab.grab(window=self.game).convert('RGB')
+            if frame.size == (1024, 768) and np.asarray(frame).std() > 15:
+                return frame
+        except OSError:
+            pass
+        return None
+
     def frame(self):
-        for _ in range(4):
+        for _ in range(2):
             self.check()
-            try:
-                frame = ImageGrab.grab(window=self.game).convert('RGB')
-                if frame.size == (1024, 768) and np.asarray(frame).std() > 15:
-                    return frame
-            except OSError:
-                pass
+            frame = self.capture_frame()
+            if frame is not None:
+                return frame
             self.delay(.35)
-        raise RuntimeError('连续无法取得有效游戏帧')
+
+        # In this client a failed foreground capture can recover after it loses focus.
+        # Use only the exact toolbox window passed by the launcher and preserve user focus changes.
+        self.check()
+        was_foreground = U.GetForegroundWindow() == self.game
+        toolbox = self.toolbox
+        if (was_foreground and toolbox and U.IsWindowVisible(toolbox)
+                and title(toolbox) == '盘古信息工具箱'):
+            U.SetForegroundWindow(toolbox)
+        try:
+            for _ in range(4):
+                self.delay(.35)
+                frame = self.capture_frame()
+                if frame is not None:
+                    return frame
+        finally:
+            if was_foreground and toolbox and U.GetForegroundWindow() == toolbox:
+                U.SetForegroundWindow(self.game)
+        raise RuntimeError('前台和后台重采样均未取得有效游戏帧')
 
     def read(self, image, *, detect=False):
         if not detect:
@@ -229,13 +254,15 @@ class Runner:
                 raise RuntimeError('目标图坐标栏未刷新，无法进行换图计时')
             self.delay(1)
 
-    def return_and_enter(self, destination):
-        self.report('识别盟重传送石')
-        frame = self.frame()
-        if not self.matches(frame, (382, 581, 407, 605), self.stone):
-            raise RuntimeError('快捷栏第一格未匹配盟重传送石')
-        self.click(self.game, (395, 593), times=2)
-        self.delay(3)
+    def return_and_enter(self, destination, *, already_in_town=False):
+        if not already_in_town:
+            self.report('识别盟重传送石')
+            frame = self.frame()
+            if not self.matches(frame, (382, 581, 407, 605), self.stone):
+                raise RuntimeError('快捷栏第一格未匹配盟重传送石')
+            self.click(self.game, (395, 593), times=2)
+            self.report('回城传送已发出，等待落点')
+            self.delay(3)
         self.report('定位新手圣地')
         for _ in range(6):
             frame = self.frame()
@@ -300,11 +327,12 @@ class Runner:
             raise RuntimeError('挂机开关未确认')
         self.report('已开启挂机', map=destination)
 
-    def loop(self, traverse, idle):
+    def loop(self, traverse, idle, resume_town=False):
         index = 0
         while True:
             destination = DESTINATIONS[index]
-            self.return_and_enter(destination)
+            self.return_and_enter(destination, already_in_town=resume_town)
+            resume_town = False
             if not traverse:
                 return
             last = self.wait_for_map_position(destination)[1:]
@@ -343,6 +371,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--data', type=Path, required=True)
     parser.add_argument('--cancel', required=True, type=Path)
+    parser.add_argument('--resume-town', action='store_true')
+    parser.add_argument('--toolbox', type=int, default=0)
     parser.add_argument('--character', default='打宝小号')
     parser.add_argument('--traverse', type=float, default=0)
     parser.add_argument('--idle', type=float, default=5)
@@ -360,10 +390,10 @@ def main():
             raise ValueError('换图计时必须有效')
         if not c.windll.shell32.IsUserAnAdmin():
             raise RuntimeError('需要与游戏相同的管理员权限')
-        runner = Runner(args.data, args.character, args.cancel)
+        runner = Runner(args.data, args.character, args.cancel, args.toolbox)
         if runner.dialog():
             raise RuntimeError('请先关闭现有挂机面板，确认角色空闲')
-        runner.loop(args.traverse, args.idle)
+        runner.loop(args.traverse, args.idle, args.resume_town)
     except (RuntimeError, OSError, ValueError) as error:
         status.write_text(json.dumps({'stage': '已停止', 'reason': str(error)}, ensure_ascii=False), encoding='utf-8')
     finally:
