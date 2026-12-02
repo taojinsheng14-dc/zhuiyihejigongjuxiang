@@ -188,6 +188,12 @@ class Runner:
             return x + template.shape[1] // 2, y + 300 - 17
         return None
 
+    def west_of_entrance(self, frame):
+        row = frame.crop((0, 405, 1024, 550)).resize((1536, 218))
+        labels = self.read(row, detect=True)
+        return ('英雄之路' in labels and '远古战场' in labels
+                and '新手圣地' not in labels)
+
     def point(self, window, xy):
         self.check()
         if U.GetForegroundWindow() != window:
@@ -295,7 +301,7 @@ class Runner:
                 if not self.matches(frame, (12, 31, 391, 163), self.menu):
                     raise RuntimeError('点击后未核实新手圣地免费菜单')
                 break
-            if 324 <= x < 328 and 332 <= y <= 334:
+            if x < 328 and self.west_of_entrance(frame):
                 # The entrance row is visible here, with Newbie Sanctuary beyond the right edge.
                 target, direction = (785, 291), 'right'
             elif 328 <= x <= 338 and 322 <= y <= 334:
