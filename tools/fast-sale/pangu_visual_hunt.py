@@ -359,6 +359,15 @@ class Runner:
                     break
                 start = self.control(dialog, START)
                 if start is not None:
+                    self.report('等待挂机面板稳定（3秒）', map=destination)
+                    self.delay(3)
+                    if self.dialog() != dialog:
+                        raise RuntimeError('等待期间挂机面板发生变化')
+                    start = self.control(dialog, START)
+                    if start is None:
+                        if self.control(dialog, STOP):
+                            break
+                        raise RuntimeError('等待后未核实开始自动挂机按钮')
                     self.click(dialog, start)
                     self.report('等待挂机开关确认', map=destination)
                     for _ in range(20):
