@@ -323,10 +323,14 @@ class Runner:
             npc = self.locate_npc(frame)
             if npc:
                 self.click(self.game, npc)
-                self.delay(.6)
-                frame = self.frame()
-                if not self.matches(frame, (12, 31, 391, 163), self.menu):
-                    raise RuntimeError('点击后未核实新手圣地免费菜单')
+                self.report('等待新手圣地免费菜单')
+                for _ in range(4):
+                    self.delay(.6)
+                    frame = self.frame()
+                    if self.matches(frame, (12, 31, 391, 163), self.menu):
+                        break
+                else:
+                    raise RuntimeError('点击后连续4帧未核实新手圣地免费菜单')
                 break
             if x < 328 and self.west_of_entrance(frame):
                 # The entrance row is visible here, with Newbie Sanctuary beyond the right edge.
