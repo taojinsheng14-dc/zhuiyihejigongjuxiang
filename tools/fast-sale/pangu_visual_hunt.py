@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import ctypes as c
 from ctypes import wintypes as w
 import json
@@ -105,38 +106,48 @@ class Runner:
     def capture_frame(self):
         try:
             frame = ImageGrab.grab(window=self.game).convert('RGB')
-            if frame.size == (1024, 768) and np.asarray(frame).std() > 15:
-                return frame
-        except OSError:
-            pass
-        return None
+        except OSError as error:
+            return None, f'接口报错：{error}'
+        if frame.size != (1024, 768):
+            return None, f'画面尺寸 {frame.width}×{frame.height}'
+        if np.asarray(frame).std() <= 15:
+            return None, '黑图或近纯色画面'
+        return frame, ''
 
     def frame(self):
-        for _ in range(2):
+        failures = Counter()
+
+        def capture():
             self.check()
-            frame = self.capture_frame()
+            frame, reason = self.capture_frame()
+            if frame is None:
+                failures[reason] += 1
+            return frame
+
+        for _ in range(3):
+            frame = capture()
             if frame is not None:
                 return frame
-            self.delay(.35)
+            self.delay(.4)
 
-        # In this client a failed foreground capture can recover after it loses focus.
-        # Use only the exact toolbox window passed by the launcher and preserve user focus changes.
-        self.check()
+        # A failed foreground capture can recover after the game loses focus.
         was_foreground = U.GetForegroundWindow() == self.game
         toolbox = self.toolbox
         if (was_foreground and toolbox and U.IsWindowVisible(toolbox)
                 and title(toolbox) == '盘古信息工具箱'):
+            self.check()
             U.SetForegroundWindow(toolbox)
         try:
-            for _ in range(4):
-                self.delay(.35)
-                frame = self.capture_frame()
+            for _ in range(12):
+                self.delay(.75)
+                frame = capture()
                 if frame is not None:
                     return frame
         finally:
             if was_foreground and toolbox and U.GetForegroundWindow() == toolbox:
                 U.SetForegroundWindow(self.game)
-        raise RuntimeError('前台和后台重采样均未取得有效游戏帧')
+        details = '；'.join(f'{reason}（{count}次）' for reason, count in failures.items())
+        raise RuntimeError(f'重采样 {sum(failures.values())} 次均失败：{details}')
 
     def read(self, image, *, detect=False):
         if not detect:
