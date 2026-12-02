@@ -219,8 +219,8 @@ class Runner:
             if index + 1 < times:
                 self.delay(.09)
 
-    def run_down(self):
-        p = self.point(self.game, (487, 516))
+    def run_toward(self, target):
+        p = self.point(self.game, target)
         self.check()
         if not self.pointer_at(self.game, p):
             raise RuntimeError('跑动落点变化')
@@ -290,12 +290,21 @@ class Runner:
                 if not self.matches(frame, (12, 31, 391, 163), self.menu):
                     raise RuntimeError('点击后未核实新手圣地免费菜单')
                 break
-            if not (328 <= x <= 338 and 322 <= y <= 334):
-                raise RuntimeError(f'土城落点 ({x},{y}) 未见入口，且不在已验证跑位区')
-            self.run_down()
+            if 324 <= x < 328 and 332 <= y <= 334:
+                # The entrance row is visible here, with Newbie Sanctuary beyond the right edge.
+                target, direction = (785, 291), 'right'
+            elif 328 <= x <= 338 and 322 <= y <= 334:
+                target, direction = (487, 516), 'down'
+            else:
+                raise RuntimeError(f'土城落点 ({x},{y}) 未见入口，且不在已核对跑位区')
+            self.report('接近新手圣地', position=f'({x},{y})', direction='向右' if direction == 'right' else '向下')
+            self.run_toward(target)
             self.delay(.45)
-            _, new_x, new_y = self.position(self.frame())
-            if not (new_y > y and abs(new_x - x) <= 2):
+            next_frame = self.frame()
+            new_map, new_x, new_y = self.position(next_frame)
+            advanced = (0 < new_x - x <= 8 and abs(new_y - y) <= 2 if direction == 'right'
+                        else 0 < new_y - y <= 8 and abs(new_x - x) <= 2)
+            if new_map != map_name or not advanced:
                 raise RuntimeError(f'短跑方向未核实：({x},{y}) → ({new_x},{new_y})')
         else:
             raise RuntimeError('有限跑位后未找到传送 NPC')
