@@ -1,0 +1,374 @@
+from __future__ import annotations
+
+import argparse
+import ctypes as c
+from ctypes import wintypes as w
+import json
+import re
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PIL import Image, ImageGrab
+from rapidocr import RapidOCR
+
+
+DIALOG = 'ESP-自动挂机系统'
+START = '开始自动挂机'
+STOP = '停止自动挂机'
+DESTINATIONS = ('石墓八层', '幻境八层', '魔龙山域')
+ENTRY_POINTS = ((78, 154), (198, 154), (313, 154))
+CALLBACK = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+U = c.WinDLL('user32', use_last_error=True)
+U.WindowFromPoint.argtypes = [w.POINT]
+U.WindowFromPoint.restype = w.HWND
+U.GetForegroundWindow.restype = w.HWND
+U.GetAncestor.argtypes = [w.HWND, w.UINT]
+U.GetAncestor.restype = w.HWND
+
+
+def title(window):
+    value = c.create_unicode_buffer(512)
+    U.GetWindowTextW(window, value, len(value))
+    return value.value
+
+
+def process_id(window):
+    pid = w.DWORD()
+    U.GetWindowThreadProcessId(window, c.byref(pid))
+    return pid.value
+
+
+def windows(parent=None):
+    result = []
+    @CALLBACK
+    def visit(window, _):
+        result.append(window)
+        return True
+    if parent is None:
+        U.EnumWindows(visit, 0)
+    else:
+        U.EnumChildWindows(parent, visit, 0)
+    return result
+
+
+class Runner:
+    def __init__(self, data, character, cancel):
+        self.data = data
+        self.status = data / 'pangu-visual-status.json'
+        self.cancel = cancel
+        self.character = character
+        matches = [h for h in windows() if U.IsWindowVisible(h)
+                   and '盘古' in title(h) and title(h).strip().endswith(' - ' + character)]
+        if len(matches) != 1:
+            raise RuntimeError('未找到唯一匹配的游戏角色窗口')
+        self.game = matches[0]
+        self.identity = (process_id(self.game), title(self.game))
+        self.ocr = RapidOCR()
+        assets = data / 'pangu-visual-templates'
+        self.stone = self.load(assets / 'stone.png')
+        self.npc = self.load(assets / 'npc.png')
+        self.menu = self.load(assets / 'menu.png')
+        self.hunt = self.load(assets / 'hunt.png')
+
+    @staticmethod
+    def load(path):
+        with Image.open(path) as image:
+            return image.convert('RGB')
+
+    def report(self, stage, **details):
+        temp = self.status.with_suffix('.tmp')
+        temp.write_text(json.dumps(dict(stage=stage, **details), ensure_ascii=False), encoding='utf-8')
+        temp.replace(self.status)
+
+    def check(self):
+        if self.cancel.exists():
+            raise RuntimeError('用户停止')
+        if (process_id(self.game), title(self.game)) != self.identity:
+            raise RuntimeError('角色窗口已变化')
+        if U.GetAsyncKeyState(0x1B) & 0x8000:
+            raise RuntimeError('按 Esc 停止')
+        for h in windows():
+            if h != self.game and U.IsWindowVisible(h) and process_id(h) == self.identity[0]:
+                caption = title(h)
+                if caption and caption not in (DIALOG, 'Legend of Mir2'):
+                    raise RuntimeError(f'发现额外游戏窗口「{caption}」')
+
+    def delay(self, seconds):
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            self.check()
+            time.sleep(min(.05, max(0, until - time.monotonic())))
+
+    def frame(self):
+        for _ in range(4):
+            self.check()
+            try:
+                frame = ImageGrab.grab(window=self.game).convert('RGB')
+                if frame.size == (1024, 768) and np.asarray(frame).std() > 15:
+                    return frame
+            except OSError:
+                pass
+            self.delay(.35)
+        raise RuntimeError('连续无法取得有效游戏帧')
+
+    def read(self, image, *, detect=False):
+        if not detect:
+            image = image.resize((image.width * 5, image.height * 5))
+        result = self.ocr(np.asarray(image), use_det=detect, use_cls=False)
+        return ' '.join(text for text, score in zip(result.txts or (), result.scores or ()) if score >= .83)
+
+    def position(self, frame):
+        value = self.read(frame.crop((20, 749, 175, 767)))
+        match = re.fullmatch(r'([\u4e00-\u9fff]+)\s*(\d{1,4})\s*[:： ]\s*(\d{1,4})[.。]?', value.strip())
+        if match is None:
+            raise RuntimeError(f'无法核实地图和坐标「{value}」')
+        return match[1], int(match[2]), int(match[3])
+
+    @staticmethod
+    def matches(frame, box, template):
+        difference = np.abs(np.asarray(frame.crop(box), dtype=np.int16) - np.asarray(template, dtype=np.int16))
+        return difference.mean() < 15
+
+    def locate_npc(self, frame):
+        region = np.asarray(frame.crop((0, 300, 1024, 555)), dtype=np.uint8)
+        template = np.asarray(self.npc)
+        mask = ((template[:, :, 1].astype(int) - template[:, :, 0] > 45)
+                & (template[:, :, 1].astype(int) - template[:, :, 2] > 45))
+        scores = cv2.matchTemplate(region, template, cv2.TM_SQDIFF_NORMED,
+                                   mask=mask.astype(np.uint8) * 255)
+        scores[~np.isfinite(scores)] = 1
+        best, _, point, _ = cv2.minMaxLoc(scores)
+        x, y = point
+        scores[max(0, y-15):y+16, max(0, x-template.shape[1]):x+template.shape[1]+1] = 1
+        next_best = float(scores.min())
+        if best <= .12 and next_best - best >= .035:
+            return x + template.shape[1] // 2, y + 300 - 17
+        return None
+
+    def point(self, window, xy):
+        self.check()
+        if U.GetForegroundWindow() != window:
+            U.SetForegroundWindow(window)
+        p = w.POINT(*xy)
+        if not U.ClientToScreen(window, c.byref(p)):
+            raise RuntimeError('窗口坐标换算失败')
+        for _ in range(10):
+            if U.GetForegroundWindow() == window and U.GetAncestor(U.WindowFromPoint(p), 2) == window:
+                U.SetCursorPos(p.x, p.y)
+                if self.pointer_at(window, p):
+                    return p
+            self.delay(.035)
+        raise RuntimeError('指针或前台窗口无法核实')
+
+    @staticmethod
+    def pointer_at(window, p, tolerance=2):
+        q = w.POINT()
+        return (U.GetForegroundWindow() == window and U.GetCursorPos(c.byref(q))
+                and max(abs(q.x-p.x), abs(q.y-p.y)) <= tolerance
+                and U.GetAncestor(U.WindowFromPoint(q), 2) == window)
+
+    def click(self, window, xy, times=1):
+        p = self.point(window, xy)
+        for index in range(times):
+            self.check()
+            if not self.pointer_at(window, p):
+                raise RuntimeError(f'点击落点变化，已发送 {index}/{times} 次')
+            U.mouse_event(2, 0, 0, 0, 0)
+            try:
+                self.delay(.04)
+            finally:
+                U.mouse_event(4, 0, 0, 0, 0)
+            if index + 1 < times:
+                self.delay(.09)
+
+    def run_down(self):
+        p = self.point(self.game, (487, 516))
+        self.check()
+        if not self.pointer_at(self.game, p):
+            raise RuntimeError('跑动落点变化')
+        U.mouse_event(8, 0, 0, 0, 0)
+        try:
+            for offset in (2, -2, 2, -2):
+                point = w.POINT(p.x + offset, p.y)
+                if (not self.pointer_at(self.game, p, 5)
+                        or U.GetAncestor(U.WindowFromPoint(point), 2) != self.game
+                        or not U.SetCursorPos(point.x, point.y)):
+                    raise RuntimeError('跑动时失去指针控制')
+                self.delay(.15)
+        finally:
+            U.mouse_event(16, 0, 0, 0, 0)
+
+    def dialog(self):
+        found = [h for h in windows() if U.IsWindowVisible(h)
+                 and title(h) == DIALOG and process_id(h) == self.identity[0]]
+        if len(found) > 1:
+            raise RuntimeError('自动挂机窗口不唯一')
+        return found[0] if found else None
+
+    def control(self, dialog, caption):
+        found = [h for h in windows(dialog) if title(h) == caption and U.IsWindowVisible(h)]
+        if len(found) != 1:
+            return None
+        rect = w.RECT()
+        if not U.GetWindowRect(found[0], c.byref(rect)):
+            return None
+        p = w.POINT((rect.left + rect.right)//2, (rect.top + rect.bottom)//2)
+        if U.ScreenToClient(dialog, c.byref(p)):
+            return p.x, p.y
+        return None
+
+    def wait_for_map_position(self, destination):
+        deadline = time.monotonic() + 12
+        while True:
+            position = self.position(self.frame())
+            if position[0] == destination:
+                return position
+            if time.monotonic() >= deadline:
+                raise RuntimeError('目标图坐标栏未刷新，无法进行换图计时')
+            self.delay(1)
+
+    def return_and_enter(self, destination):
+        self.report('识别盟重传送石')
+        frame = self.frame()
+        if not self.matches(frame, (382, 581, 407, 605), self.stone):
+            raise RuntimeError('快捷栏第一格未匹配盟重传送石')
+        self.click(self.game, (395, 593), times=2)
+        self.delay(3)
+        self.report('定位新手圣地')
+        for _ in range(6):
+            frame = self.frame()
+            if self.matches(frame, (12, 31, 391, 163), self.menu):
+                break
+            map_name, x, y = self.position(frame)
+            if map_name not in ('盟重省', '盟重土城'):
+                raise RuntimeError('回城后未核实盟重')
+            npc = self.locate_npc(frame)
+            if npc:
+                self.click(self.game, npc)
+                self.delay(.6)
+                frame = self.frame()
+                if not self.matches(frame, (12, 31, 391, 163), self.menu):
+                    raise RuntimeError('点击后未核实新手圣地免费菜单')
+                break
+            if not (328 <= x <= 338 and 322 <= y <= 334):
+                raise RuntimeError(f'土城落点 ({x},{y}) 未见入口，且不在已验证跑位区')
+            self.run_down()
+            self.delay(.45)
+            _, new_x, new_y = self.position(self.frame())
+            if not (new_y > y and abs(new_x - x) <= 2):
+                raise RuntimeError(f'短跑方向未核实：({x},{y}) → ({new_x},{new_y})')
+        else:
+            raise RuntimeError('有限跑位后未找到传送 NPC')
+        index = DESTINATIONS.index(destination)
+        prior_chat = self.read(frame.crop((209, 630, 825, 745)), detect=True)
+        self.report('进入地图', map=destination)
+        self.click(self.game, ENTRY_POINTS[index])
+        self.delay(2)
+        frame = self.frame()
+        try:
+            name = self.position(frame)[0]
+        except RuntimeError:
+            name = ''
+        if name != destination:
+            # The HUD sometimes retains the previous text. Accept the local entry announcement only.
+            announcement = self.read(frame.crop((209, 630, 825, 745)), detect=True)
+            entry = re.escape(self.character) + r'.{0,8}进入.{0,6}' + re.escape(destination)
+            if len(re.findall(entry, announcement)) <= len(re.findall(entry, prior_chat)):
+                raise RuntimeError('未核实已经进入目标地图')
+        if not self.matches(frame, (5, 255, 51, 304), self.hunt):
+            raise RuntimeError('未核实左侧自动挂机按钮')
+        self.click(self.game, (30, 280))
+        self.delay(.6)
+        dialog = self.dialog()
+        if not dialog:
+            frame = self.frame()
+            if self.read(frame.crop((15, 320, 90, 345))) != '自动挂机':
+                raise RuntimeError('未核实自动挂机子菜单')
+            self.click(self.game, (49, 332))
+            self.delay(.6)
+            dialog = self.dialog()
+        if not dialog:
+            raise RuntimeError('未找到自动挂机窗口')
+        start = self.control(dialog, START)
+        if start is None:
+            raise RuntimeError('未找到唯一的开始自动挂机按钮')
+        self.click(dialog, start)
+        self.delay(.6)
+        if not self.control(dialog, STOP):
+            raise RuntimeError('挂机开关未确认')
+        self.report('已开启挂机', map=destination)
+
+    def loop(self, traverse, idle):
+        index = 0
+        while True:
+            destination = DESTINATIONS[index]
+            self.return_and_enter(destination)
+            if not traverse:
+                return
+            last = self.wait_for_map_position(destination)[1:]
+            moving_since = last_move = None
+            while True:
+                current = self.position(self.frame())
+                if current[0] != destination:
+                    raise RuntimeError('挂机期间地图未核实')
+                now = time.monotonic()
+                if last is not None and current[1:] != last:
+                    if moving_since is None or now - last_move >= idle:
+                        moving_since = now
+                    last_move = now
+                    if now - moving_since >= traverse:
+                        break
+                elif last_move is not None and now - last_move >= idle:
+                    moving_since = last_move = None
+                last = current[1:]
+                self.delay(1)
+            dialog = self.dialog()
+            stop = self.control(dialog, STOP) if dialog else None
+            if stop is None:
+                raise RuntimeError('无法核实挂机停止按钮')
+            self.click(dialog, stop)
+            self.delay(.6)
+            if self.control(dialog, START) is None:
+                raise RuntimeError('无法确认挂机已停止')
+            U.PostMessageW(dialog, 0x10, 0, 0)
+            self.delay(.4)
+            if self.dialog():
+                raise RuntimeError('挂机窗口未关闭')
+            index = (index + 1) % len(DESTINATIONS)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--data', type=Path, required=True)
+    parser.add_argument('--cancel', required=True, type=Path)
+    parser.add_argument('--character', default='打宝小号')
+    parser.add_argument('--traverse', type=float, default=0)
+    parser.add_argument('--idle', type=float, default=5)
+    args = parser.parse_args()
+    kernel = c.WinDLL('kernel32', use_last_error=True)
+    kernel.CreateMutexW.restype = w.HANDLE
+    mutex = kernel.CreateMutexW(None, False, 'Local\\PanguVisualHunt')
+    if not mutex or c.get_last_error() == 183:
+        return
+    U.SetProcessDPIAware()
+    args.data.mkdir(parents=True, exist_ok=True)
+    status = args.data / 'pangu-visual-status.json'
+    try:
+        if args.traverse < 0 or args.idle <= 0:
+            raise ValueError('换图计时必须有效')
+        if not c.windll.shell32.IsUserAnAdmin():
+            raise RuntimeError('需要与游戏相同的管理员权限')
+        runner = Runner(args.data, args.character, args.cancel)
+        if runner.dialog():
+            raise RuntimeError('请先关闭现有挂机面板，确认角色空闲')
+        runner.loop(args.traverse, args.idle)
+    except (RuntimeError, OSError, ValueError) as error:
+        status.write_text(json.dumps({'stage': '已停止', 'reason': str(error)}, ensure_ascii=False), encoding='utf-8')
+    finally:
+        kernel.CloseHandle(w.HANDLE(mutex))
+
+
+if __name__ == '__main__':
+    main()

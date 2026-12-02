@@ -42,7 +42,9 @@ class Observation:
     hunt_enabled: bool | None = None
     experience: int | None = None
     monster_count: int | None = None
+    position: tuple[int, int] | None = None
     return_stone_verified: bool = False
+    return_stone_slot: int | None = None
 
 
 @dataclass(frozen=True)
@@ -65,7 +67,9 @@ class Cycle:
     Missing evidence never counts as an empty map. No relogin or purchasing.
     """
     def __init__(self, binding: str, entrances: list[Entrance], *,
-                 empty_seconds: float = 180, timeout: float = 20):
+                 empty_seconds: float = 180, timeout: float = 20,
+                 patrol_seconds: float | None = None, patrol_stop_seconds: float = 5,
+                 return_slot: int = 2, town_settle_seconds: float = 3):
         if not binding or not entrances or empty_seconds <= 0 or timeout <= 0:
             raise ValueError('缺少已核对的绑定/入口或时间参数无效')
         if len({e.npc for e in entrances}) != len(entrances):
@@ -75,6 +79,18 @@ class Cycle:
                or not e.approved_currency or (e.entry_limit is not None and e.entry_limit < 0)
                for e in entrances):
             raise ValueError('入口缺少地图/完整菜单文字或费用无效')
+        if patrol_seconds is not None and patrol_seconds <= 0:
+            raise ValueError('找怪计时必须大于零')
+        if patrol_stop_seconds <= 0 or return_slot not in (1, 2) or town_settle_seconds < 0:
+            raise ValueError('停步、回城快捷栏或土城等待参数无效')
+        self.patrol_seconds = patrol_seconds
+        self.patrol_stop_seconds = patrol_stop_seconds
+        self.return_slot = return_slot
+        self.town_settle_seconds = town_settle_seconds
+        self.town_ready_at = 0
+        self.last_move_at = None
+        self.last_position = None
+        self.patrol_since = None
         self.binding, self.entrances = binding, entrances
         self.empty_seconds, self.timeout = empty_seconds, timeout
         self.phase, self.index = Phase.TOWN, 0
@@ -104,17 +120,26 @@ class Cycle:
             return self.stop('角色或客户端绑定变化')
         if o.status != 'playing':
             return self.stop('游戏状态不明确或已离线/死亡；不自动重登')
+        if self.phase == Phase.RETURNING and (
+                now < self.town_ready_at or o.sampled_at < self.town_ready_at):
+            if self.deadline is not None and now > self.deadline:
+                return self.stop('回城后未取得过渡期结束后的新采样')
+            if o.panel == 'unknown' or not o.items_clear:
+                return self.stop('未知面板或物品操作未决')
+            return Action('wait', reason='等待回城过渡及新的落点采样')
         if not o.map_id or not 0 <= now - o.sampled_at <= 3:
             return self.stop('地图未知或采样不新鲜')
         if self.last_sample is not None and o.sampled_at <= self.last_sample:
             return self.stop('采样未推进')
         if self.last_sample is not None and o.sampled_at - self.last_sample > 3:
             self.empty_since = None
+            self.patrol_since = self.last_position = self.last_move_at = None
         self.last_sample = o.sampled_at
         if o.panel == 'unknown' or not o.items_clear:
             return self.stop('未知面板或物品操作未决')
         if o.panel == 'inventory':
             self.empty_since = None
+            self.patrol_since = self.last_position = self.last_move_at = None
             self.pause_since = self.pause_since or now
             return Action('wait', reason='用户操作背包，暂停输入')
         if self.pause_since is not None:
@@ -127,6 +152,8 @@ class Cycle:
         if self.phase == Phase.TOWN:
             if not o.in_town or o.panel:
                 return self.stop('启动地点不是已核对土城或面板未关闭')
+            if now < self.town_ready_at:
+                return Action('wait', reason='等待土城加载')
             self.transition(Phase.MENU, now)
             return Action('open_npc', e.npc)
         if self.phase == Phase.MENU:
@@ -166,24 +193,39 @@ class Cycle:
                 return self.stop('挂机中地图或面板变化')
             if o.hunt_enabled is not True:
                 return self.stop('原生挂机已关闭或状态未知')
-            increased = (o.experience is not None and self.last_xp is not None
-                         and o.experience > self.last_xp)
-            decreased = (o.experience is not None and self.last_xp is not None
-                         and o.experience < self.last_xp)
-            if decreased:
-                return self.stop('经验计数下降，需核实升级或读取状态')
-            known_empty = o.experience is not None and o.monster_count == 0
-            self.last_xp = o.experience
-            if increased or not known_empty:
-                self.empty_since = None
-            elif self.empty_since is None:
-                self.empty_since = now
-            if self.empty_since is None or now - self.empty_since < self.empty_seconds:
-                return Action('wait', reason='观察原生挂机；经验事件不等于精确击杀')
-            if not o.return_stone_verified:
-                return self.stop('未核实快捷栏2为盟重回城石')
+            if self.patrol_seconds is not None:
+                if o.position is None or self.last_position is None:
+                    self.patrol_since = self.last_move_at = None
+                elif o.position != self.last_position:
+                    if self.patrol_since is None:
+                        self.patrol_since = o.sampled_at
+                    self.last_move_at = o.sampled_at
+                elif self.last_move_at is not None and o.sampled_at - self.last_move_at >= self.patrol_stop_seconds:
+                    self.patrol_since = self.last_move_at = None
+                self.last_position = o.position
+                if (self.patrol_since is None or self.last_move_at != o.sampled_at
+                        or o.sampled_at - self.patrol_since < self.patrol_seconds):
+                    return Action('wait', reason='观察连续找怪跑动')
+            else:
+                increased = (o.experience is not None and self.last_xp is not None
+                             and o.experience > self.last_xp)
+                decreased = (o.experience is not None and self.last_xp is not None
+                             and o.experience < self.last_xp)
+                if decreased:
+                    return self.stop('经验计数下降，需核实升级或读取状态')
+                known_empty = o.experience is not None and o.monster_count == 0
+                self.last_xp = o.experience
+                if increased or not known_empty:
+                    self.empty_since = None
+                elif self.empty_since is None:
+                    self.empty_since = now
+                if self.empty_since is None or now - self.empty_since < self.empty_seconds:
+                    return Action('wait', reason='观察原生挂机；经验事件不等于精确击杀')
+            if not o.return_stone_verified or (o.return_stone_slot or 2) != self.return_slot:
+                return self.stop(f'未核实快捷栏{self.return_slot}为盟重回城石')
             self.transition(Phase.RETURNING, now)
-            return Action('return_slot_2')
+            self.town_ready_at = now + self.town_settle_seconds
+            return Action(f'return_slot_{self.return_slot}')
         if self.phase == Phase.RETURNING:
             if not o.in_town:
                 if o.map_id != e.map_id:
@@ -199,6 +241,7 @@ class Cycle:
     def start_hunting(self, o, now):
         self.phase, self.deadline = Phase.HUNTING, None
         self.last_xp, self.empty_since = o.experience, None
+        self.last_position, self.patrol_since, self.last_move_at = o.position, None, None
         return Action('wait', reason='已确认原生挂机开启')
 
 

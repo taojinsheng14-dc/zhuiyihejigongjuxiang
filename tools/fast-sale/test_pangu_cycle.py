@@ -32,8 +32,10 @@ class PanguCycleTests(unittest.TestCase):
         self.assertEqual(self.step(14).kind, 'return_slot_2')
         self.assertEqual(self.step(15).kind, 'wait')
         self.assertEqual(self.c.index, 0)
-        self.step(16, in_town=True, map_id='town')
-        a = self.step(17)
+        self.assertEqual(self.step(16, map_id='temporary-field').kind, 'wait')
+        self.assertEqual(self.c.index, 0)
+        self.step(17, in_town=True, map_id='town')
+        a = self.step(18)
         self.assertEqual((a.kind, a.target), ('open_npc', '远古战场'))
 
     def test_no_duplicate_clicks_while_waiting(self):

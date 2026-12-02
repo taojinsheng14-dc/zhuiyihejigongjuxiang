@@ -1,5 +1,9 @@
-"""Read-only Pangu observation viewer. Never sends game input or requests elevation."""
+"""盘古观察界面与独立视觉换图进程入口。"""
 import argparse
+import ctypes
+import subprocess
+import sys
+from uuid import uuid4
 import json
 from pathlib import Path
 from datetime import datetime
@@ -19,12 +23,15 @@ def observation_is_fresh(stamp, now=None):
 
 
 def load_observation(directory):
-    paths = [directory / 'pangu-active-object-samples.json',
+    paths = [directory / 'pangu-player-live.json',
+             directory / 'pangu-active-object-samples.json',
              directory / 'pangu-new-zone-actors.json']
     available = [p for p in paths if p.exists()]
     if not available:
         return None, [], '尚无本机采样'
-    path = max(available, key=lambda p: p.stat().st_mtime)
+    live = directory / 'pangu-player-live.json'
+    # Once enabled, the dedicated stream owns this view, including failures.
+    path = live if live in available else max(available, key=lambda p: p.stat().st_mtime)
     data = json.loads(path.read_text(encoding='utf8'))
     if not data.get('read_ok'):
         return None, [], '读取失败：' + str(data.get('error', '未知'))
@@ -70,11 +77,26 @@ class InfoBox:
         self.catalog = {}
         if self.catalog_path.exists():
             self.catalog = json.loads(self.catalog_path.read_text(encoding='utf8'))
-        root.title('盘古信息工具箱 · 只读')
+        root.title('盘古信息工具箱')
         root.geometry('1000x650')
         self.status = tk.StringVar(value='等待读取')
+        self.position_text = tk.StringVar(value='角色坐标：等待采样')
+        ttk.Label(root, textvariable=self.position_text, font=('Microsoft YaHei UI', 16)).pack(fill='x', padx=10, pady=(10, 0))
         ttk.Label(root, textvariable=self.status, wraplength=960).pack(fill='x', padx=10, pady=10)
-        ttk.Label(root, text='实验数据浏览器，尚未接入实时采集。当前血量、死亡、在线状态均未知；不控制游戏。').pack(fill='x', padx=10)
+        ttk.Label(root, text='对象列表为实验采样。换图使用游戏画面，运行中可按 Esc 停止。').pack(fill='x', padx=10)
+        controls = ttk.Frame(root)
+        controls.pack(fill='x', padx=10, pady=5)
+        self.visual_status = tk.StringVar(value='尚未启动换图')
+        self.traverse = tk.StringVar(value='60')
+        self.idle = tk.StringVar(value='5')
+        self.visual_cancel = None
+        ttk.Button(controls, text='回城下图一次', command=lambda: self.start_visual(False)).pack(side='left')
+        ttk.Button(controls, text='启动换图循环', command=lambda: self.start_visual(True)).pack(side='left')
+        ttk.Button(controls, text='停止换图', command=self.stop_visual).pack(side='left')
+        ttk.Label(controls, text='跑动/停步秒数').pack(side='left', padx=(10, 3))
+        ttk.Entry(controls, textvariable=self.traverse, width=5).pack(side='left')
+        ttk.Entry(controls, textvariable=self.idle, width=5).pack(side='left')
+        ttk.Label(root, textvariable=self.visual_status, wraplength=960).pack(fill='x', padx=10)
         book = ttk.Notebook(root)
         book.pack(fill='both', expand=True, padx=10, pady=10)
         self.tables = []
@@ -93,8 +115,49 @@ class InfoBox:
             self.tables.append(table)
         self.refresh()
 
-    def refresh(self):
+    def start_visual(self, repeat):
         try:
+            traverse = float(self.traverse.get()) if repeat else 0
+            idle = float(self.idle.get())
+            if (repeat and not 1 <= traverse <= 3600) or not 1 <= idle <= 60:
+                raise ValueError('跑动或停步时间超出范围')
+            assets = self.directory / 'pangu-visual-templates'
+            if not all((assets / name).is_file() for name in ('stone.png', 'npc.png', 'menu.png', 'hunt.png')):
+                raise ValueError('缺少本机盘古识别模板')
+            self.directory.mkdir(parents=True, exist_ok=True)
+            cancel = self.directory.resolve() / f'pangu-visual-{uuid4().hex}.stop'
+            worker = Path(__file__).with_name('pangu_visual_hunt.py')
+            args = subprocess.list2cmdline([str(worker), '--data', str(self.directory.resolve()),
+                                           '--traverse', str(traverse), '--idle', str(idle),
+                                           '--cancel', str(cancel)])
+            shell = ctypes.windll.shell32
+            shell.ShellExecuteW.restype = ctypes.c_ssize_t
+            result = shell.ShellExecuteW(None, 'runas', sys.executable, args, None, 0)
+            if result <= 32:
+                raise OSError(f'启动失败（Windows 返回 {result}）')
+            self.visual_cancel = cancel
+            self.visual_status.set('已启动换图进程，等待本机核对')
+        except (OSError, ValueError) as error:
+            self.visual_status.set(str(error))
+
+    def stop_visual(self):
+        try:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            if self.visual_cancel is None:
+                self.visual_status.set('本窗口没有启动换图；运行中可按 Esc 停止')
+                return
+            self.visual_cancel.touch()
+            self.visual_status.set('已请求停止换图')
+        except OSError as error:
+            self.visual_status.set(str(error))
+
+    def refresh(self):
+        self.position_text.set('角色坐标：未知')
+        try:
+            status = self.directory / 'pangu-visual-status.json'
+            if status.exists():
+                state = json.loads(status.read_text(encoding='utf-8'))
+                self.visual_status.set(' · '.join(state.values()))
             meta, actors, error = load_observation(self.directory)
             for table in self.tables:
                 table.delete(*table.get_children())
@@ -105,6 +168,12 @@ class InfoBox:
                                 + ('新鲜对象采样，仍需验证场景归属' if fresh else '采样已过期，不代表实时状态')
                                 + ' | 角色/死亡/在线：未完成权威字段验证')
                 if fresh:
+                    players = [actor for actor in actors if actor['cls'] == 'THumActor']
+                    if len(players) == 1 and len(players[0]['xy']) == 2:
+                        player = players[0]
+                        x, y = player['xy']
+                        sampled = datetime.fromisoformat(stamp).strftime('%H:%M:%S')
+                        self.position_text.set(f"{player['name']}  X {x}  Y {y}  ·  {sampled}")
                     for a in actors:
                         self.tables[0].insert('', 'end', values=(a['name'], a['cls'], str(a['xy']), '未知', '未知'))
                 merged = merge_catalog(self.catalog, actors, stamp, self.server)
