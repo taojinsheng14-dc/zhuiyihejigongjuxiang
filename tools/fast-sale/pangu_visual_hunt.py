@@ -114,7 +114,7 @@ class Runner:
             return None, '黑图或近纯色画面'
         return frame, ''
 
-    def frame(self):
+    def frame(self, *, until_dialog=False):
         failures = Counter()
 
         def capture():
@@ -125,6 +125,8 @@ class Runner:
             return frame
 
         for _ in range(3):
+            if until_dialog and self.dialog():
+                return None
             frame = capture()
             if frame is not None:
                 return frame
@@ -140,11 +142,14 @@ class Runner:
         try:
             for _ in range(12):
                 self.delay(.75)
+                if until_dialog and self.dialog():
+                    return None
                 frame = capture()
                 if frame is not None:
                     return frame
         finally:
-            if was_foreground and toolbox and U.GetForegroundWindow() == toolbox:
+            if (was_foreground and toolbox and U.GetForegroundWindow() == toolbox
+                    and not (until_dialog and self.dialog())):
                 U.SetForegroundWindow(self.game)
         details = '；'.join(f'{reason}（{count}次）' for reason, count in failures.items())
         raise RuntimeError(f'重采样 {sum(failures.values())} 次均失败：{details}')
@@ -326,25 +331,40 @@ class Runner:
                 raise RuntimeError('未核实已经进入目标地图')
         if not self.matches(frame, (5, 255, 51, 304), self.hunt):
             raise RuntimeError('未核实左侧自动挂机按钮')
+        self.report('打开自动挂机面板', map=destination)
         self.click(self.game, (30, 280))
         self.delay(.6)
         dialog = self.dialog()
         if not dialog:
-            frame = self.frame()
-            if self.read(frame.crop((15, 320, 90, 345))) != '自动挂机':
-                raise RuntimeError('未核实自动挂机子菜单')
-            self.click(self.game, (49, 332))
-            self.delay(.6)
+            frame = self.frame(until_dialog=True)
             dialog = self.dialog()
-        if not dialog:
-            raise RuntimeError('未找到自动挂机窗口')
-        start = self.control(dialog, START)
-        if start is None:
-            raise RuntimeError('未找到唯一的开始自动挂机按钮')
-        self.click(dialog, start)
-        self.delay(.6)
-        if not self.control(dialog, STOP):
-            raise RuntimeError('挂机开关未确认')
+            if not dialog and frame is not None:
+                if self.read(frame.crop((15, 320, 90, 345))) != '自动挂机':
+                    raise RuntimeError('未核实自动挂机子菜单')
+                dialog = self.dialog()
+                if not dialog:
+                    self.click(self.game, (49, 332))
+        self.report('等待开始自动挂机按钮', map=destination)
+        for _ in range(26):
+            self.check()
+            dialog = self.dialog()
+            if dialog:
+                if self.control(dialog, STOP):
+                    break
+                start = self.control(dialog, START)
+                if start is not None:
+                    self.click(dialog, start)
+                    self.report('等待挂机开关确认', map=destination)
+                    for _ in range(20):
+                        self.delay(.25)
+                        if self.control(dialog, STOP):
+                            break
+                    else:
+                        raise RuntimeError('开始按钮已点击，但挂机开关未确认')
+                    break
+            self.delay(.25)
+        else:
+            raise RuntimeError('未找到可用的开始自动挂机按钮')
         self.report('已开启挂机', map=destination)
 
     def loop(self, traverse, idle, resume_town=False):
