@@ -226,23 +226,28 @@ class Runner:
 
     def point(self, window, xy):
         self.check()
-        if U.GetForegroundWindow() != window:
+        if window == self.game and U.GetForegroundWindow() != window:
             U.SetForegroundWindow(window)
         p = w.POINT(*xy)
         if not U.ClientToScreen(window, c.byref(p)):
             raise RuntimeError('窗口坐标换算失败')
         for _ in range(10):
-            if U.GetForegroundWindow() == window and U.GetAncestor(U.WindowFromPoint(p), 2) == window:
+            if self.input_foreground(window) and U.GetAncestor(U.WindowFromPoint(p), 2) == window:
                 U.SetCursorPos(p.x, p.y)
                 if self.pointer_at(window, p):
                     return p
             self.delay(.035)
         raise RuntimeError('指针或前台窗口无法核实')
 
-    @staticmethod
-    def pointer_at(window, p, tolerance=2):
+    def input_foreground(self, window):
+        foreground = U.GetForegroundWindow()
+        if window == self.game:
+            return foreground == window
+        return foreground in (self.game, window) and self.dialog() == window
+
+    def pointer_at(self, window, p, tolerance=2):
         q = w.POINT()
-        return (U.GetForegroundWindow() == window and U.GetCursorPos(c.byref(q))
+        return (self.input_foreground(window) and U.GetCursorPos(c.byref(q))
                 and max(abs(q.x-p.x), abs(q.y-p.y)) <= tolerance
                 and U.GetAncestor(U.WindowFromPoint(q), 2) == window)
 
@@ -250,6 +255,9 @@ class Runner:
         p = self.point(window, xy)
         for index in range(times):
             self.check()
+            if index == 0 and not self.pointer_at(window, p):
+                p = self.point(window, xy)
+                self.check()
             if not self.pointer_at(window, p):
                 raise RuntimeError(f'点击落点变化，已发送 {index}/{times} 次')
             U.mouse_event(2, 0, 0, 0, 0)
