@@ -212,7 +212,10 @@ class Runner:
         scores[max(0, y-15):y+16, max(0, x-template.shape[1]):x+template.shape[1]+1] = 1
         next_best = float(scores.min())
         if best <= .12 and next_best - best >= .035:
-            return x + template.shape[1] // 2, y + 300 - 17
+            label_top = y + 300
+            # At the adjacent standing position the player's sprite overlaps the NPC above its label.
+            click_y = label_top + 18 if label_top < 340 else label_top - 8
+            return x + template.shape[1] // 2, click_y
         return None
 
     def west_of_entrance(self, frame):
@@ -330,7 +333,8 @@ class Runner:
                     if self.matches(frame, (12, 31, 391, 163), self.menu):
                         break
                 else:
-                    raise RuntimeError('点击后连续4帧未核实新手圣地免费菜单')
+                    frame.crop((0, 0, 420, 180)).save(self.data / 'pangu-entrance-failure.png')
+                    raise RuntimeError(f'点击 NPC {npc} 后连续4帧未核实免费菜单，已保存本机菜单区域')
                 break
             if x < 328 and self.west_of_entrance(frame):
                 # The entrance row is visible here, with Newbie Sanctuary beyond the right edge.
@@ -488,3 +492,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+
