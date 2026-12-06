@@ -13,7 +13,6 @@ import cv2
 import numpy as np
 from PIL import Image, ImageGrab
 from rapidocr import RapidOCR
-from hardware_mouse import mouse as hardware_mouse
 
 
 DIALOG = 'ESP-自动挂机系统'
@@ -80,8 +79,6 @@ def windows(parent=None):
 
 class Runner:
     def __init__(self, data, character, cancel, toolbox=0):
-        if not hardware_mouse.enabled():
-            raise RuntimeError('盘古板卡鼠标未启用')
         self.data = data
         self.status = data / 'pangu-visual-status.json'
         self.cancel = cancel
@@ -100,13 +97,6 @@ class Runner:
         self.npc = self.load(assets / 'npc.png')
         self.menu = self.load(assets / 'menu.png')
         self.hunt = self.load(assets / 'hunt.png')
-        previous = U.SetThreadDpiAwarenessContext(c.c_void_p(-4))
-        try:
-            self.physical_screen = (U.GetSystemMetrics(0), U.GetSystemMetrics(1))
-        finally:
-            U.SetThreadDpiAwarenessContext(previous)
-        if min(self.physical_screen) <= 1:
-            raise RuntimeError('无法读取板卡主屏幕尺寸')
 
     @staticmethod
     def load(path):
@@ -305,47 +295,17 @@ class Runner:
     def point(self, window, xy):
         self.check()
         if window == self.game and U.GetForegroundWindow() != window:
-            self.focus_game()
-        logical_rect = w.RECT()
-        if not U.GetClientRect(window, c.byref(logical_rect)) or min(logical_rect.right, logical_rect.bottom) <= 0:
+            U.SetForegroundWindow(window)
+        p = w.POINT(*xy)
+        if not U.ClientToScreen(window, c.byref(p)):
             raise RuntimeError('窗口坐标换算失败')
-        p, physical_rect = w.POINT(), w.RECT()
-        previous = U.SetThreadDpiAwarenessContext(c.c_void_p(-4))
-        try:
-            if (not U.ClientToScreen(window, c.byref(p))
-                    or not U.GetClientRect(window, c.byref(physical_rect))):
-                raise RuntimeError('窗口物理坐标换算失败')
-        finally:
-            U.SetThreadDpiAwarenessContext(previous)
-        p.x += round(xy[0] * physical_rect.right / logical_rect.right)
-        p.y += round(xy[1] * physical_rect.bottom / logical_rect.bottom)
         for _ in range(10):
-            if self.input_foreground(window) and self.window_at(p) == window:
-                self.move_pointer(p.x, p.y)
+            if self.input_foreground(window) and U.GetAncestor(U.WindowFromPoint(p), 2) == window:
+                U.SetCursorPos(p.x, p.y)
                 if self.pointer_at(window, p):
                     return p
             self.delay(.035)
-        if not self.input_foreground(window):
-            raise RuntimeError('已绑定窗口失去前台')
-        if self.window_at(p) != window:
-            raise RuntimeError(f'目标落点 ({p.x},{p.y}) 不属于已绑定窗口')
-        q = w.POINT()
-        U.GetPhysicalCursorPos(c.byref(q))
-        raise RuntimeError(f'板卡指针未到位：目标 ({p.x},{p.y})，实际 ({q.x},{q.y})')
-
-    @staticmethod
-    def window_at(p):
-        previous = U.SetThreadDpiAwarenessContext(c.c_void_p(-4))
-        try:
-            return U.GetAncestor(U.WindowFromPoint(p), 2)
-        finally:
-            U.SetThreadDpiAwarenessContext(previous)
-
-    def move_pointer(self, x, y):
-        width, height = self.physical_screen
-        if not (0 <= x < width and 0 <= y < height):
-            raise RuntimeError('盘古板卡只支持主屏幕，目标落点超出范围')
-        hardware_mouse.move(x, y, width, height)
+        raise RuntimeError('指针或前台窗口无法核实')
 
     def input_foreground(self, window):
         foreground = U.GetForegroundWindow()
@@ -355,9 +315,9 @@ class Runner:
 
     def pointer_at(self, window, p, tolerance=2):
         q = w.POINT()
-        return (self.input_foreground(window) and U.GetPhysicalCursorPos(c.byref(q))
+        return (self.input_foreground(window) and U.GetCursorPos(c.byref(q))
                 and max(abs(q.x-p.x), abs(q.y-p.y)) <= tolerance
-                and self.window_at(q) == window)
+                and U.GetAncestor(U.WindowFromPoint(q), 2) == window)
 
     def click(self, window, xy, times=1):
         p = self.point(window, xy)
@@ -368,11 +328,11 @@ class Runner:
                 self.check()
             if not self.pointer_at(window, p):
                 raise RuntimeError(f'点击落点变化，已发送 {index}/{times} 次')
-            hardware_mouse.press('left')
+            U.mouse_event(2, 0, 0, 0, 0)
             try:
                 self.delay(.04)
             finally:
-                hardware_mouse.release('left')
+                U.mouse_event(4, 0, 0, 0, 0)
             if index + 1 < times:
                 self.delay(.09)
 
@@ -381,18 +341,17 @@ class Runner:
         self.check()
         if not self.pointer_at(self.game, p):
             raise RuntimeError('跑动落点变化')
-        hardware_mouse.press('right')
+        U.mouse_event(8, 0, 0, 0, 0)
         try:
             for offset in (2, -2, 2, -2):
                 point = w.POINT(p.x + offset, p.y)
                 if (not self.pointer_at(self.game, p, 5)
-                        or self.window_at(point) != self.game
-                        ):
+                        or U.GetAncestor(U.WindowFromPoint(point), 2) != self.game
+                        or not U.SetCursorPos(point.x, point.y)):
                     raise RuntimeError('跑动时失去指针控制')
-                self.move_pointer(point.x, point.y)
                 self.delay(.15)
         finally:
-            hardware_mouse.release('right')
+            U.mouse_event(16, 0, 0, 0, 0)
 
     def dialog(self):
         found = [h for h in windows() if U.IsWindowVisible(h)
@@ -594,6 +553,7 @@ def main():
     mutex = kernel.CreateMutexW(None, False, 'Local\\PanguVisualHunt')
     if not mutex or c.get_last_error() == 183:
         return
+    U.SetProcessDPIAware()
     args.data.mkdir(parents=True, exist_ok=True)
     status = args.data / 'pangu-visual-status.json'
     try:
@@ -608,9 +568,6 @@ def main():
     except (RuntimeError, OSError, ValueError) as error:
         status.write_text(json.dumps({'stage': '已停止', 'reason': str(error)}, ensure_ascii=False), encoding='utf-8')
     finally:
-        try:hardware_mouse.release()
-        except Exception:pass
-        hardware_mouse.close()
         kernel.CloseHandle(w.HANDLE(mutex))
 
 
