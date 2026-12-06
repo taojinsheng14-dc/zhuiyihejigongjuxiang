@@ -15,6 +15,7 @@ from PIL import Image, ImageGrab
 from rapidocr import RapidOCR
 
 
+GAME_SIZES = ((1024, 768), (1536, 1152))
 DIALOG = 'ESP-自动挂机系统'
 START = '开始自动挂机'
 STOP = '停止自动挂机'
@@ -55,7 +56,7 @@ def pangu_game_windows(expected_character=None):
     for window in windows():
         caption = title(window).strip()
         if (not U.IsWindowVisible(window) or U.IsIconic(window)
-                or '盘古' not in caption or client_size(window) != (1024, 768)):
+                or '盘古' not in caption or client_size(window) not in GAME_SIZES):
             continue
         character = caption.rsplit(' - ', 1)[-1].strip() if ' - ' in caption else ''
         if expected_character and character != expected_character:
@@ -85,7 +86,7 @@ class Runner:
         self.toolbox = toolbox
         matches = pangu_game_windows(character)
         if len(matches) != 1:
-            raise RuntimeError('未找到唯一的1024×768盘古游戏窗口')
+            raise RuntimeError('未找到唯一的受支持尺寸盘古游戏窗口')
         self.game, detected_character = matches[0]
         self.character = detected_character or character
         if not self.character:
@@ -194,8 +195,10 @@ class Runner:
             frame = ImageGrab.grab(window=self.game).convert('RGB')
         except OSError as error:
             return self.desktop_capture_or_error(f'接口报错：{error}')
-        if frame.size != (1024, 768):
+        if frame.size not in GAME_SIZES:
             return None, f'画面尺寸 {frame.width}×{frame.height}'
+        if frame.size != GAME_SIZES[0]:
+            frame = frame.resize(GAME_SIZES[0], Image.Resampling.LANCZOS)
         if np.asarray(frame).std() <= 15:
             return self.desktop_capture_or_error('黑图或近纯色画面')
         return frame, ''
@@ -296,6 +299,11 @@ class Runner:
         self.check()
         if window == self.game and U.GetForegroundWindow() != window:
             U.SetForegroundWindow(window)
+        if window == self.game:
+            size = client_size(window)
+            if size not in GAME_SIZES:
+                raise RuntimeError('游戏窗口尺寸已变化')
+            xy = (round(xy[0] * size[0] / 1024), round(xy[1] * size[1] / 768))
         p = w.POINT(*xy)
         if not U.ClientToScreen(window, c.byref(p)):
             raise RuntimeError('窗口坐标换算失败')
