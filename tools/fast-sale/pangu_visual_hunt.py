@@ -28,6 +28,8 @@ U.WindowFromPoint.restype = w.HWND
 U.GetForegroundWindow.restype = w.HWND
 U.GetAncestor.argtypes = [w.HWND, w.UINT]
 U.GetAncestor.restype = w.HWND
+U.SetThreadDpiAwarenessContext.argtypes = [c.c_void_p]
+U.SetThreadDpiAwarenessContext.restype = c.c_void_p
 
 
 def title(window):
@@ -40,6 +42,27 @@ def process_id(window):
     pid = w.DWORD()
     U.GetWindowThreadProcessId(window, c.byref(pid))
     return pid.value
+
+
+def client_size(window):
+    rect = w.RECT()
+    if not U.GetClientRect(window, c.byref(rect)):
+        return None
+    return rect.right - rect.left, rect.bottom - rect.top
+
+
+def pangu_game_windows(expected_character=None):
+    result = []
+    for window in windows():
+        caption = title(window).strip()
+        if (not U.IsWindowVisible(window) or U.IsIconic(window)
+                or '盘古' not in caption or client_size(window) != (1024, 768)):
+            continue
+        character = caption.rsplit(' - ', 1)[-1].strip() if ' - ' in caption else ''
+        if expected_character and character != expected_character:
+            continue
+        result.append((window, character))
+    return result
 
 
 def windows(parent=None):
@@ -63,12 +86,13 @@ class Runner:
         self.status = data / 'pangu-visual-status.json'
         self.cancel = cancel
         self.toolbox = toolbox
-        self.character = character
-        matches = [h for h in windows() if U.IsWindowVisible(h)
-                   and '盘古' in title(h) and title(h).strip().endswith(' - ' + character)]
+        matches = pangu_game_windows(character)
         if len(matches) != 1:
-            raise RuntimeError('未找到唯一匹配的游戏角色窗口')
-        self.game = matches[0]
+            raise RuntimeError('未找到唯一的1024×768盘古游戏窗口')
+        self.game, detected_character = matches[0]
+        self.character = detected_character or character
+        if not self.character:
+            raise RuntimeError('盘古游戏窗口未包含可核对的角色名')
         self.identity = (process_id(self.game), title(self.game))
         self.ocr = RapidOCR()
         assets = data / 'pangu-visual-templates'
@@ -76,8 +100,12 @@ class Runner:
         self.npc = self.load(assets / 'npc.png')
         self.menu = self.load(assets / 'menu.png')
         self.hunt = self.load(assets / 'hunt.png')
-        self.screen = (U.GetSystemMetrics(0), U.GetSystemMetrics(1))
-        if min(self.screen) <= 1:
+        previous = U.SetThreadDpiAwarenessContext(c.c_void_p(-4))
+        try:
+            self.physical_screen = (U.GetSystemMetrics(0), U.GetSystemMetrics(1))
+        finally:
+            U.SetThreadDpiAwarenessContext(previous)
+        if min(self.physical_screen) <= 1:
             raise RuntimeError('无法读取板卡主屏幕尺寸')
 
     @staticmethod
@@ -109,25 +137,69 @@ class Runner:
             self.check()
             time.sleep(min(.05, max(0, until - time.monotonic())))
 
+    def focus_game(self):
+        if U.GetForegroundWindow() == self.game:
+            return
+        if U.IsIconic(self.game):
+            U.ShowWindow(self.game, 9)
+        kernel = c.WinDLL('kernel32', use_last_error=True)
+        kernel.GetCurrentThreadId.restype = w.DWORD
+        U.GetWindowThreadProcessId.argtypes = [w.HWND, c.POINTER(w.DWORD)]
+        U.GetWindowThreadProcessId.restype = w.DWORD
+        U.AttachThreadInput.argtypes = [w.DWORD, w.DWORD, w.BOOL]
+        foreground = U.GetForegroundWindow()
+        own_thread = kernel.GetCurrentThreadId()
+        foreground_thread = U.GetWindowThreadProcessId(foreground, None) if foreground else 0
+        game_thread = U.GetWindowThreadProcessId(self.game, None)
+        attached = []
+        try:
+            for thread in (foreground_thread, game_thread):
+                if thread and thread != own_thread and U.AttachThreadInput(own_thread, thread, True):
+                    attached.append(thread)
+            U.BringWindowToTop(self.game)
+            U.SetForegroundWindow(self.game)
+        finally:
+            for thread in reversed(attached):
+                U.AttachThreadInput(own_thread, thread, False)
+        self.delay(.2)
+        if U.GetForegroundWindow() != self.game:
+            raise RuntimeError('无法将已绑定游戏切到前台')
+
     def grab_foreground_client(self):
         if U.GetForegroundWindow() != self.game:
             return None
         origin, rect = w.POINT(), w.RECT()
-        if (not U.ClientToScreen(self.game, c.byref(origin))
-                or not U.GetClientRect(self.game, c.byref(rect))
-                or (rect.right, rect.bottom) != (1024, 768)):
-            return None
-        corners = ((0, 0), (1023, 0), (0, 767), (1023, 767), (512, 384))
-        if any(U.GetAncestor(U.WindowFromPoint(w.POINT(origin.x+x, origin.y+y)), 2) != self.game
-               for x, y in corners):
-            return None
-        frame = ImageGrab.grab(bbox=(origin.x, origin.y, origin.x+1024, origin.y+768),
-                               all_screens=True).convert('RGB')
+        U.SetThreadDpiAwarenessContext.argtypes = [c.c_void_p]
+        U.SetThreadDpiAwarenessContext.restype = c.c_void_p
+        previous = U.SetThreadDpiAwarenessContext(c.c_void_p(-4))
+        try:
+            if (not U.ClientToScreen(self.game, c.byref(origin))
+                    or not U.GetClientRect(self.game, c.byref(rect))):
+                return None
+            width, height = rect.right, rect.bottom
+            if width < 1024 or height < 768 or abs(width / height - 4 / 3) > .01:
+                return None
+            corners = ((0, 0), (width-1, 0), (0, height-1),
+                       (width-1, height-1), (width//2, height//2))
+            if any(U.GetAncestor(U.WindowFromPoint(w.POINT(origin.x+x, origin.y+y)), 2) != self.game
+                   for x, y in corners):
+                return None
+            frame = ImageGrab.grab(bbox=(origin.x, origin.y, origin.x+width, origin.y+height),
+                                   all_screens=True).convert('RGB')
+        finally:
+            U.SetThreadDpiAwarenessContext(previous)
+        if frame.size != (1024, 768):
+            frame = frame.resize((1024, 768), Image.Resampling.LANCZOS)
         if U.GetForegroundWindow() == self.game and np.asarray(frame).std() > 15:
             return frame
         return None
 
     def capture_frame(self):
+        if U.GetForegroundWindow() != self.game:
+            self.focus_game()
+        foreground_frame = self.grab_foreground_client()
+        if foreground_frame is not None:
+            return foreground_frame, ''
         try:
             frame = ImageGrab.grab(window=self.game).convert('RGB')
         except OSError as error:
@@ -233,20 +305,44 @@ class Runner:
     def point(self, window, xy):
         self.check()
         if window == self.game and U.GetForegroundWindow() != window:
-            U.SetForegroundWindow(window)
-        p = w.POINT(*xy)
-        if not U.ClientToScreen(window, c.byref(p)):
+            self.focus_game()
+        logical_rect = w.RECT()
+        if not U.GetClientRect(window, c.byref(logical_rect)) or min(logical_rect.right, logical_rect.bottom) <= 0:
             raise RuntimeError('窗口坐标换算失败')
+        p, physical_rect = w.POINT(), w.RECT()
+        previous = U.SetThreadDpiAwarenessContext(c.c_void_p(-4))
+        try:
+            if (not U.ClientToScreen(window, c.byref(p))
+                    or not U.GetClientRect(window, c.byref(physical_rect))):
+                raise RuntimeError('窗口物理坐标换算失败')
+        finally:
+            U.SetThreadDpiAwarenessContext(previous)
+        p.x += round(xy[0] * physical_rect.right / logical_rect.right)
+        p.y += round(xy[1] * physical_rect.bottom / logical_rect.bottom)
         for _ in range(10):
-            if self.input_foreground(window) and U.GetAncestor(U.WindowFromPoint(p), 2) == window:
+            if self.input_foreground(window) and self.window_at(p) == window:
                 self.move_pointer(p.x, p.y)
                 if self.pointer_at(window, p):
                     return p
             self.delay(.035)
-        raise RuntimeError('指针或前台窗口无法核实')
+        if not self.input_foreground(window):
+            raise RuntimeError('已绑定窗口失去前台')
+        if self.window_at(p) != window:
+            raise RuntimeError(f'目标落点 ({p.x},{p.y}) 不属于已绑定窗口')
+        q = w.POINT()
+        U.GetPhysicalCursorPos(c.byref(q))
+        raise RuntimeError(f'板卡指针未到位：目标 ({p.x},{p.y})，实际 ({q.x},{q.y})')
+
+    @staticmethod
+    def window_at(p):
+        previous = U.SetThreadDpiAwarenessContext(c.c_void_p(-4))
+        try:
+            return U.GetAncestor(U.WindowFromPoint(p), 2)
+        finally:
+            U.SetThreadDpiAwarenessContext(previous)
 
     def move_pointer(self, x, y):
-        width, height = self.screen
+        width, height = self.physical_screen
         if not (0 <= x < width and 0 <= y < height):
             raise RuntimeError('盘古板卡只支持主屏幕，目标落点超出范围')
         hardware_mouse.move(x, y, width, height)
@@ -259,9 +355,9 @@ class Runner:
 
     def pointer_at(self, window, p, tolerance=2):
         q = w.POINT()
-        return (self.input_foreground(window) and U.GetCursorPos(c.byref(q))
+        return (self.input_foreground(window) and U.GetPhysicalCursorPos(c.byref(q))
                 and max(abs(q.x-p.x), abs(q.y-p.y)) <= tolerance
-                and U.GetAncestor(U.WindowFromPoint(q), 2) == window)
+                and self.window_at(q) == window)
 
     def click(self, window, xy, times=1):
         p = self.point(window, xy)
@@ -290,7 +386,7 @@ class Runner:
             for offset in (2, -2, 2, -2):
                 point = w.POINT(p.x + offset, p.y)
                 if (not self.pointer_at(self.game, p, 5)
-                        or U.GetAncestor(U.WindowFromPoint(point), 2) != self.game
+                        or self.window_at(point) != self.game
                         ):
                     raise RuntimeError('跑动时失去指针控制')
                 self.move_pointer(point.x, point.y)
@@ -439,6 +535,11 @@ class Runner:
         self.report('已开启挂机', map=destination)
 
     def loop(self, traverse, idle, resume_town=False):
+        if not resume_town:
+            current = self.position(self.frame())
+            if current[0] in ('盟重省', '盟重土城'):
+                resume_town = True
+                self.report('已在土城，跳过回城石', position=f'({current[1]},{current[2]})')
         index = 0
         while True:
             destination = DESTINATIONS[index]
@@ -484,7 +585,7 @@ def main():
     parser.add_argument('--cancel', required=True, type=Path)
     parser.add_argument('--resume-town', action='store_true')
     parser.add_argument('--toolbox', type=int, default=0)
-    parser.add_argument('--character', default='打宝小号')
+    parser.add_argument('--character')
     parser.add_argument('--traverse', type=float, default=0)
     parser.add_argument('--idle', type=float, default=5)
     args = parser.parse_args()
@@ -493,7 +594,6 @@ def main():
     mutex = kernel.CreateMutexW(None, False, 'Local\\PanguVisualHunt')
     if not mutex or c.get_last_error() == 183:
         return
-    U.SetProcessDPIAware()
     args.data.mkdir(parents=True, exist_ok=True)
     status = args.data / 'pangu-visual-status.json'
     try:
