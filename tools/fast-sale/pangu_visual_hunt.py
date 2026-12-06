@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageGrab
 from rapidocr import RapidOCR
+from hardware_mouse import mouse as hardware_mouse
 
 
 DIALOG = 'ESP-自动挂机系统'
@@ -56,6 +57,8 @@ def windows(parent=None):
 
 class Runner:
     def __init__(self, data, character, cancel, toolbox=0):
+        if not hardware_mouse.enabled():
+            raise RuntimeError('盘古板卡鼠标未启用')
         self.data = data
         self.status = data / 'pangu-visual-status.json'
         self.cancel = cancel
@@ -73,6 +76,9 @@ class Runner:
         self.npc = self.load(assets / 'npc.png')
         self.menu = self.load(assets / 'menu.png')
         self.hunt = self.load(assets / 'hunt.png')
+        self.screen = (U.GetSystemMetrics(0), U.GetSystemMetrics(1))
+        if min(self.screen) <= 1:
+            raise RuntimeError('无法读取板卡主屏幕尺寸')
 
     @staticmethod
     def load(path):
@@ -233,11 +239,17 @@ class Runner:
             raise RuntimeError('窗口坐标换算失败')
         for _ in range(10):
             if self.input_foreground(window) and U.GetAncestor(U.WindowFromPoint(p), 2) == window:
-                U.SetCursorPos(p.x, p.y)
+                self.move_pointer(p.x, p.y)
                 if self.pointer_at(window, p):
                     return p
             self.delay(.035)
         raise RuntimeError('指针或前台窗口无法核实')
+
+    def move_pointer(self, x, y):
+        width, height = self.screen
+        if not (0 <= x < width and 0 <= y < height):
+            raise RuntimeError('盘古板卡只支持主屏幕，目标落点超出范围')
+        hardware_mouse.move(x, y, width, height)
 
     def input_foreground(self, window):
         foreground = U.GetForegroundWindow()
@@ -260,11 +272,11 @@ class Runner:
                 self.check()
             if not self.pointer_at(window, p):
                 raise RuntimeError(f'点击落点变化，已发送 {index}/{times} 次')
-            U.mouse_event(2, 0, 0, 0, 0)
+            hardware_mouse.press('left')
             try:
                 self.delay(.04)
             finally:
-                U.mouse_event(4, 0, 0, 0, 0)
+                hardware_mouse.release('left')
             if index + 1 < times:
                 self.delay(.09)
 
@@ -273,17 +285,18 @@ class Runner:
         self.check()
         if not self.pointer_at(self.game, p):
             raise RuntimeError('跑动落点变化')
-        U.mouse_event(8, 0, 0, 0, 0)
+        hardware_mouse.press('right')
         try:
             for offset in (2, -2, 2, -2):
                 point = w.POINT(p.x + offset, p.y)
                 if (not self.pointer_at(self.game, p, 5)
                         or U.GetAncestor(U.WindowFromPoint(point), 2) != self.game
-                        or not U.SetCursorPos(point.x, point.y)):
+                        ):
                     raise RuntimeError('跑动时失去指针控制')
+                self.move_pointer(point.x, point.y)
                 self.delay(.15)
         finally:
-            U.mouse_event(16, 0, 0, 0, 0)
+            hardware_mouse.release('right')
 
     def dialog(self):
         found = [h for h in windows() if U.IsWindowVisible(h)
@@ -495,6 +508,9 @@ def main():
     except (RuntimeError, OSError, ValueError) as error:
         status.write_text(json.dumps({'stage': '已停止', 'reason': str(error)}, ensure_ascii=False), encoding='utf-8')
     finally:
+        try:hardware_mouse.release()
+        except Exception:pass
+        hardware_mouse.close()
         kernel.CloseHandle(w.HANDLE(mutex))
 
 

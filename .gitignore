@@ -9,6 +9,7 @@ config/*.tmp
 outputs/
 instances/
 **/.build-cache*/
+.build-hardware-mouse/
 **/.build-env/
 **/build/
 **/dist/
