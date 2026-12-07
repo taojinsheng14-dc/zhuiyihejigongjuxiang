@@ -455,7 +455,7 @@ class Runner:
             if x < 328 and self.west_of_entrance(frame):
                 # The entrance row is visible here, with Newbie Sanctuary beyond the right edge.
                 target, direction = (785, 291), 'right'
-            elif (328 <= x <= 338 and 322 <= y <= 334) or (324 <= x < 328 and 329 <= y <= 331):
+            elif (328 <= x <= 338 and 322 <= y <= 334) or (324 <= x < 328 and 329 <= y <= 334):
                 # At this landing, aiming to the right of the central crowd previously advanced Y.
                 target = (712, 459) if (x, y) == (332, 324) else (487, 516)
                 direction = 'down'
