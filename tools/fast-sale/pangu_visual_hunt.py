@@ -78,6 +78,20 @@ def windows(parent=None):
     return result
 
 
+class MouseInput(c.Structure):
+    _fields_ = [('x', w.LONG), ('y', w.LONG), ('data', w.DWORD),
+                ('flags', w.DWORD), ('time', w.DWORD), ('extra', c.c_size_t)]
+
+
+class InputEvent(c.Structure):
+    _fields_ = [('kind', w.DWORD), ('mouse', MouseInput)]
+
+
+def send_mouse_button(flags):
+    event = InputEvent(0, MouseInput(0, 0, 0, flags, 0, 0))
+    return U.SendInput(1, c.byref(event), c.sizeof(event)) == 1
+
+
 class PositionReadError(RuntimeError):
     pass
 
@@ -366,7 +380,8 @@ class Runner:
         self.check()
         if not self.pointer_at(self.game, p):
             raise RuntimeError('跑动落点变化')
-        U.mouse_event(8, 0, 0, 0, 0)
+        if not send_mouse_button(8):
+            raise RuntimeError('Windows 未接收跑位右键')
         try:
             for offset in (2, -2) * 3:
                 point = w.POINT(p.x + offset, p.y)
@@ -376,7 +391,8 @@ class Runner:
                     raise RuntimeError('跑动时失去指针控制')
                 self.delay(.15)
         finally:
-            U.mouse_event(16, 0, 0, 0, 0)
+            if not send_mouse_button(16):
+                U.mouse_event(16, 0, 0, 0, 0)
 
     def dialog(self):
         found = [h for h in windows() if U.IsWindowVisible(h)
