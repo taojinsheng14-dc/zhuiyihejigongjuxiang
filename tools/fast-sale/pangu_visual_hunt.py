@@ -452,7 +452,7 @@ class Runner:
                     frame.crop((0, 0, 420, 180)).save(self.data / 'pangu-entrance-failure.png')
                     raise RuntimeError(f'点击 NPC {npc} 后连续4帧未核实免费菜单，已保存本机菜单区域')
                 break
-            if x < 328 and self.west_of_entrance(frame):
+            if (x, y) == (326, 332) or (x < 328 and self.west_of_entrance(frame)):
                 # The entrance row is visible here, with Newbie Sanctuary beyond the right edge.
                 target, direction = (785, 291), 'right'
             elif (328 <= x <= 338 and 322 <= y <= 334) or (324 <= x < 328 and 329 <= y <= 334):
