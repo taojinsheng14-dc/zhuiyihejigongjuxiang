@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageGrab
 from rapidocr import RapidOCR
+from hardware_mouse import mouse as hardware_mouse
 
 
 GAME_SIZES = ((1024, 768), (1536, 1152))
@@ -356,6 +357,7 @@ class Runner:
                 and U.GetAncestor(U.WindowFromPoint(q), 2) == window)
 
     def click(self, window, xy, times=1):
+        hardware_mouse.connect()
         p = self.point(window, xy)
         for index in range(times):
             self.check()
@@ -364,11 +366,11 @@ class Runner:
                 self.check()
             if not self.pointer_at(window, p):
                 raise RuntimeError(f'点击落点变化，已发送 {index}/{times} 次')
-            U.mouse_event(2, 0, 0, 0, 0)
             try:
+                hardware_mouse.press('left')
                 self.delay(.04)
             finally:
-                U.mouse_event(4, 0, 0, 0, 0)
+                hardware_mouse.release('left')
             if index + 1 < times:
                 self.delay(.09)
 
@@ -616,7 +618,10 @@ def main():
     except (RuntimeError, OSError, ValueError) as error:
         status.write_text(json.dumps({'stage': '已停止', 'reason': str(error)}, ensure_ascii=False), encoding='utf-8')
     finally:
-        kernel.CloseHandle(w.HANDLE(mutex))
+        try:
+            hardware_mouse.close()
+        finally:
+            kernel.CloseHandle(w.HANDLE(mutex))
 
 
 if __name__ == '__main__':

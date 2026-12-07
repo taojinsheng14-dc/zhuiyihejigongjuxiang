@@ -22,16 +22,17 @@ class PanguHardwareMouseTests(unittest.TestCase):
               patch.object(visual.U, 'IsIconic', return_value=False)):
             self.assertEqual(visual.pangu_game_windows('打宝小号'), [])
 
-    def test_click_releases_windows_mouse_when_wait_fails(self):
+    def test_click_releases_board_when_wait_fails(self):
         runner = object.__new__(visual.Runner)
         runner.point = Mock(return_value=visual.w.POINT(100, 120))
         runner.pointer_at = Mock(return_value=True)
         runner.check = Mock()
         runner.delay = Mock(side_effect=RuntimeError('stop'))
-        with patch.object(visual.U, 'mouse_event') as mouse_event:
+        with patch.object(visual, 'hardware_mouse') as board:
             with self.assertRaisesRegex(RuntimeError, 'stop'):
                 runner.click(1, (100, 120))
-            self.assertEqual([call.args[0] for call in mouse_event.call_args_list], [2, 4])
+            board.press.assert_called_once_with('left')
+            board.release.assert_called_once_with('left')
 
 
 if __name__ == '__main__':
