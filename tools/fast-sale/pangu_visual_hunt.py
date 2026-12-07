@@ -454,7 +454,8 @@ class Runner:
             entry = re.escape(self.character) + r'.{0,8}进入.{0,6}' + re.escape(destination)
             if len(re.findall(entry, announcement)) <= len(re.findall(entry, prior_chat)):
                 raise RuntimeError('未核实已经进入目标地图')
-        if not self.matches(frame, (5, 255, 51, 304), self.hunt):
+        if (not self.matches(frame, (5, 255, 51, 304), self.hunt)
+                and self.read(frame.crop((4, 290, 58, 309))) != '自动挂机'):
             raise RuntimeError('未核实左侧自动挂机按钮')
         self.report('打开自动挂机面板', map=destination)
         self.click(self.game, (30, 280))
