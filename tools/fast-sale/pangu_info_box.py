@@ -94,10 +94,14 @@ class InfoBox:
         ttk.Button(controls, text='启动换图循环', command=lambda: self.start_visual(True)).pack(side='left')
         ttk.Button(controls, text='从土城接续循环', command=lambda: self.start_visual(True, resume_town=True)).pack(side='left')
         ttk.Button(controls, text='停止换图', command=self.stop_visual).pack(side='left')
+        self.board_test_button = ttk.Button(controls, text='板卡左键测试', command=self.open_board_test)
+        self.board_test_button.pack(side='left')
+        self.board_test_status = tk.StringVar()
         ttk.Label(controls, text='跑动/停步秒数').pack(side='left', padx=(10, 3))
         ttk.Entry(controls, textvariable=self.traverse, width=5).pack(side='left')
         ttk.Entry(controls, textvariable=self.idle, width=5).pack(side='left')
         ttk.Label(root, textvariable=self.visual_status, wraplength=960).pack(fill='x', padx=10)
+        ttk.Label(root, textvariable=self.board_test_status, wraplength=960).pack(fill='x', padx=10)
         book = ttk.Notebook(root)
         book.pack(fill='both', expand=True, padx=10, pady=10)
         self.tables = []
@@ -115,6 +119,40 @@ class InfoBox:
             table.pack(fill='both', expand=True)
             self.tables.append(table)
         self.refresh()
+
+    def open_board_test(self):
+        import time
+        from hardware_mouse import HardwareMouse
+
+        board = HardwareMouse()
+
+        def fire():
+            try:
+                if ctypes.windll.user32.GetAsyncKeyState(1) & 0x8000:
+                    raise RuntimeError('左键当前处于按下状态，测试已取消')
+                try:
+                    board.press('left')
+                    time.sleep(.06)
+                    received = bool(ctypes.windll.user32.GetAsyncKeyState(1) & 0x8000)
+                finally:
+                    board.release('left')
+                self.board_test_status.set('Windows 已收到板卡左键' if received
+                                       else '板卡已确认指令，Windows 未读到按下状态')
+            except (OSError, RuntimeError, ValueError) as error:
+                self.board_test_status.set(str(error))
+            finally:
+                board.close()
+                self.board_test_button.state(['!disabled'])
+
+        try:
+            board.connect()
+        except (OSError, RuntimeError, ValueError) as error:
+            board.close()
+            self.board_test_status.set(str(error))
+            return
+        self.board_test_button.state(['disabled'])
+        self.board_test_status.set('3 秒后在鼠标当前位置发一次板卡左键')
+        self.root.after(3000, fire)
 
     def start_visual(self, repeat, *, resume_town=False):
         try:
