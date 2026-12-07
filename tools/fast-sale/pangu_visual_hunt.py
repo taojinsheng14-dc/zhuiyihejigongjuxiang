@@ -78,6 +78,10 @@ def windows(parent=None):
     return result
 
 
+class PositionReadError(RuntimeError):
+    pass
+
+
 class Runner:
     def __init__(self, data, character, cancel, toolbox=0):
         self.data = data
@@ -262,8 +266,21 @@ class Runner:
         value = self.read(frame.crop((20, 749, 175, 767)))
         match = re.fullmatch(r'([\u4e00-\u9fff]+)\s*(\d{1,4})\s*[:： ]\s*(\d{1,4})[.。]?', value.strip())
         if match is None:
-            raise RuntimeError(f'无法核实地图和坐标「{value}」')
+            raise PositionReadError(f'无法核实地图和坐标「{value}」')
         return match[1], int(match[2]), int(match[3])
+
+    def position_frame(self, frame=None):
+        if frame is None:
+            frame = self.frame()
+        for attempt in range(4):
+            try:
+                return frame, self.position(frame)
+            except PositionReadError:
+                if attempt == 3:
+                    frame.crop((0, 735, 220, 768)).save(self.data / 'pangu-position-failure.png')
+                    raise
+            self.delay(.4)
+            frame = self.frame()
 
     @staticmethod
     def matches(frame, box, template):
@@ -351,7 +368,7 @@ class Runner:
             raise RuntimeError('跑动落点变化')
         U.mouse_event(8, 0, 0, 0, 0)
         try:
-            for offset in (2, -2, 2, -2):
+            for offset in (2, -2) * 3:
                 point = w.POINT(p.x + offset, p.y)
                 if (not self.pointer_at(self.game, p, 5)
                         or U.GetAncestor(U.WindowFromPoint(point), 2) != self.game
@@ -383,7 +400,7 @@ class Runner:
     def wait_for_map_position(self, destination):
         deadline = time.monotonic() + 12
         while True:
-            position = self.position(self.frame())
+            position = self.position_frame()[1]
             if position[0] == destination:
                 return position
             if time.monotonic() >= deadline:
@@ -404,7 +421,7 @@ class Runner:
             frame = self.frame()
             if self.matches(frame, (12, 31, 391, 163), self.menu):
                 break
-            map_name, x, y = self.position(frame)
+            frame, (map_name, x, y) = self.position_frame(frame)
             if map_name not in ('盟重省', '盟重土城'):
                 raise RuntimeError('回城后未核实盟重')
             npc = self.locate_npc(frame)
@@ -423,15 +440,20 @@ class Runner:
             if x < 328 and self.west_of_entrance(frame):
                 # The entrance row is visible here, with Newbie Sanctuary beyond the right edge.
                 target, direction = (785, 291), 'right'
-            elif 328 <= x <= 338 and 322 <= y <= 334:
+            elif (328 <= x <= 338 and 322 <= y <= 334) or (324 <= x < 328 and 329 <= y <= 331):
                 target, direction = (487, 516), 'down'
             else:
                 raise RuntimeError(f'土城落点 ({x},{y}) 未见入口，且不在已核对跑位区')
             self.report('接近新手圣地', position=f'({x},{y})', direction='向右' if direction == 'right' else '向下')
             self.run_toward(target)
-            self.delay(.45)
-            next_frame = self.frame()
-            new_map, new_x, new_y = self.position(next_frame)
+            for _ in range(4):
+                self.delay(.45)
+                post_run_frame, (new_map, new_x, new_y) = self.position_frame()
+                if (new_map, new_x, new_y) != (map_name, x, y):
+                    break
+            else:
+                post_run_frame.save(self.data / 'pangu-run-failure.png')
+                raise RuntimeError(f'短跑后角色仍在 ({x},{y})，已保存现场画面')
             advanced = (0 < new_x - x <= 8 and abs(new_y - y) <= 2 if direction == 'right'
                         else 0 < new_y - y <= 8 and abs(new_x - x) <= 2)
             if new_map != map_name or not advanced:
@@ -504,7 +526,7 @@ class Runner:
 
     def loop(self, traverse, idle, resume_town=False):
         if not resume_town:
-            current = self.position(self.frame())
+            current = self.position_frame()[1]
             if current[0] in ('盟重省', '盟重土城'):
                 resume_town = True
                 self.report('已在土城，跳过回城石', position=f'({current[1]},{current[2]})')
@@ -518,7 +540,7 @@ class Runner:
             last = self.wait_for_map_position(destination)[1:]
             moving_since = last_move = None
             while True:
-                current = self.position(self.frame())
+                current = self.position_frame()[1]
                 if current[0] != destination:
                     raise RuntimeError('挂机期间地图未核实')
                 now = time.monotonic()
