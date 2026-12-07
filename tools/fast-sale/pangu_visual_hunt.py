@@ -204,8 +204,6 @@ class Runner:
         return None
 
     def capture_frame(self):
-        if U.GetForegroundWindow() != self.game:
-            self.focus_game()
         foreground_frame = self.grab_foreground_client()
         if foreground_frame is not None:
             return foreground_frame, ''
@@ -328,9 +326,8 @@ class Runner:
 
     def point(self, window, xy):
         self.check()
-        if window == self.game and U.GetForegroundWindow() != window:
-            U.SetForegroundWindow(window)
         if window == self.game:
+            self.focus_game()
             size = client_size(window)
             if size not in GAME_SIZES:
                 raise RuntimeError('游戏窗口尺寸已变化')
@@ -457,7 +454,9 @@ class Runner:
                 # The entrance row is visible here, with Newbie Sanctuary beyond the right edge.
                 target, direction = (785, 291), 'right'
             elif (328 <= x <= 338 and 322 <= y <= 334) or (324 <= x < 328 and 329 <= y <= 331):
-                target, direction = (487, 516), 'down'
+                # At this landing, aiming to the right of the central crowd previously advanced Y.
+                target = (712, 459) if (x, y) == (332, 324) else (487, 516)
+                direction = 'down'
             else:
                 raise RuntimeError(f'土城落点 ({x},{y}) 未见入口，且不在已核对跑位区')
             self.report('接近新手圣地', position=f'({x},{y})', direction='向右' if direction == 'right' else '向下')
@@ -468,7 +467,9 @@ class Runner:
                 if (new_map, new_x, new_y) != (map_name, x, y):
                     break
             else:
-                post_run_frame.save(self.data / 'pangu-run-failure.png')
+                target_x, target_y = target
+                post_run_frame.crop((target_x - 80, target_y - 60, target_x + 80, target_y + 60)).save(
+                    self.data / 'pangu-run-failure.png')
                 raise RuntimeError(f'短跑后角色仍在 ({x},{y})，已保存现场画面')
             advanced = (0 < new_x - x <= 8 and abs(new_y - y) <= 2 if direction == 'right'
                         else 0 < new_y - y <= 8 and abs(new_x - x) <= 2)
